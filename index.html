@@ -34,8 +34,10 @@ button.hit,button:active{background:#55555c;transition:none}
 #lines{flex:1;min-height:0;overflow:hidden;display:flex;flex-direction:column;justify-content:center;gap:6px;text-align:center;overflow-wrap:anywhere;word-break:keep-all}
 #prev,#next{font-size:14px;line-height:1.25;color:#8e8e98;max-height:2.5em;overflow:hidden;flex-shrink:0}
 #cur{font-size:21px;line-height:1.25;font-weight:700;color:#ffd84d;max-height:5em;overflow:hidden;flex-shrink:0}
-#ctl{display:grid;grid-template-columns:repeat(4,1fr);gap:4px;padding-top:4px}
-#ctl button{font-size:14px;padding:0}
+#ctl{display:grid;grid-template-columns:repeat(5,1fr);gap:4px;padding-top:4px}
+#ctl button{font-size:13px;padding:0;white-space:nowrap}
+#ctl button:disabled{opacity:.35}
+#play.paused #cur{color:#a8a8b0}
 .mail{display:none;text-align:center;color:#ffd84d;padding:12px;font-size:15px}
 @media(min-width:300px){#cur{font-size:32px}#prev,#next{font-size:19px}.mail{display:block}}
 </style>
@@ -62,6 +64,7 @@ button.hit,button:active{background:#55555c;transition:none}
   <div id="ctl">
     <button id="back" aria-label="목록으로">목록</button>
     <button id="slow" aria-label="가사를 0.5초 늦게">−0.5</button>
+    <button id="pause">멈춤</button>
     <button id="fast" aria-label="가사를 0.5초 빠르게">+0.5</button>
     <button id="reset" aria-label="처음부터 다시">처음</button>
   </div>
@@ -73,7 +76,7 @@ const API = 'https://lrclib.net/api/';
 const load = (k, d) => { try { return JSON.parse(localStorage.getItem(k)) ?? d; } catch { return d; } };
 const save = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch {} };
 let queue = load('queue', []), qi = null;   // qi: 플레이리스트에서 재생 중인 순서, 한 곡만 볼 땐 null
-let song = null, lines = [], start = null, shown = '', request = 0;
+let song = null, lines = [], start = null, paused = null, shown = '', request = 0;
 
 function parse(lrc) {
   const out = [];
@@ -88,7 +91,8 @@ const slim = s => ({ id: s.id, trackName: s.trackName, artistName: s.artistName,
 const lengthOf = s => s.duration || parse(s.syncedLyrics).at(-1).t + 5;
 const listQuery = () => queue.length ? '?list=' + queue.map(s => s.id).join(',') : '';
 const mailto = (subject, query) => 'mailto:?subject=' + encodeURIComponent(subject) + '&body=' + encodeURIComponent(location.origin + location.pathname + query);
-const saveNow = () => save('now', { song, start, qi });
+const saveNow = () => save('now', { song, start, qi, paused });
+const clock = () => paused ?? Date.now();   // 멈춘 동안에는 멈춘 시각에 고정
 function side(label, name, fn) {
   const b = document.createElement('button');
   b.className = 'side'; b.textContent = label; b.setAttribute('aria-label', name); b.onclick = () => fn(b);
@@ -125,7 +129,7 @@ function showQueue() {
     side('×', '빼기', () => { queue.splice(i, 1); changeQueue(); }))));
 }
 function home() {
-  request++; song = null; start = null; qi = null;
+  request++; song = null; start = null; qi = null; paused = null;
   save('now', null);
   history.replaceState(null, '', location.pathname + listQuery());
   $('play').hidden = true; $('find').hidden = false;
@@ -134,9 +138,9 @@ function home() {
   $('rhead').hidden = !recent.length;
   showQueue(); showList(recent);
 }
-function open(s, at = null, pos = null) {
+function open(s, at = null, pos = null, stop = null) {
   request++;
-  song = slim(s); lines = parse(s.syncedLyrics); start = at; qi = pos; shown = '';
+  song = slim(s); lines = parse(s.syncedLyrics); start = at; qi = pos; paused = stop; shown = '';
   save('recent', [song, ...load('recent', []).filter(x => x.id !== s.id)].slice(0, 15));
   saveNow();
   const query = pos === null ? '?id=' + s.id : listQuery();
@@ -151,13 +155,13 @@ function open(s, at = null, pos = null) {
 function advance() {
   if (qi === null || start === null) return;
   let i = qi, at = start;
-  while (i + 1 < queue.length && Date.now() - at >= lengthOf(queue[i]) * 1000) at += lengthOf(queue[i++]) * 1000;
-  if (i !== qi) open(queue[i], at, i);
+  while (i + 1 < queue.length && clock() - at >= lengthOf(queue[i]) * 1000) at += lengthOf(queue[i++]) * 1000;
+  if (i !== qi) open(queue[i], at, i, paused);
 }
 function setStart(v) { start = v; shown = ''; saveNow(); draw(); }
 const firstSung = () => Math.max(0, lines.findIndex(l => l.text !== '♪'));
 function index() {
-  const t = (Date.now() - start) / 1000;
+  const t = (clock() - start) / 1000;
   let i = -1;
   while (i + 1 < lines.length && lines[i + 1].t <= t) i++;
   return i;
@@ -165,6 +169,9 @@ function index() {
 function draw() {
   advance();
   if (!song) return;
+  $('pause').disabled = start === null;
+  $('pause').textContent = paused === null ? '멈춤' : '재생';
+  $('play').className = paused === null ? '' : 'paused';
   const i = start === null ? 'wait' : index();
   if (i === shown) return;
   shown = i;
@@ -183,12 +190,17 @@ $('lines').onclick = e => {
   let i;
   if (start === null) i = firstSung();
   else i = index() + (e.target.id === 'next' ? 1 : e.target.id === 'prev' ? -1 : 0);
-  if (lines[i]) setStart(Date.now() - lines[i].t * 1000);
+  if (lines[i]) paused = null, setStart(Date.now() - lines[i].t * 1000);
 };
 $('back').onclick = home;
 $('reset').onclick = () => {
-  if (qi === null) setStart(null);
+  if (qi === null) { paused = null; setStart(null); }
   else if (queue[qi + 1]) open(queue[qi + 1], Date.now(), qi + 1);
+};
+$('pause').onclick = () => {
+  if (start === null) return;
+  if (paused === null) { paused = Date.now(); setStart(start); }
+  else { const gap = Date.now() - paused; paused = null; setStart(start + gap); }
 };
 $('qplay').onclick = () => open(queue[0], null, 0);
 $('toq').onclick = home;
@@ -228,7 +240,8 @@ async function boot() {
     const pos = now.qi ?? null, inQueue = pos !== null && queue[pos]?.id === now.song.id;
     const left = (inQueue ? queue.slice(pos) : [now.song]).reduce((t, s) => t + lengthOf(s), 10);
     const wanted = inQueue ? sameList && !id : !list && (!id || String(now.song.id) === id);
-    if (wanted && Date.now() - now.start < left * 1000) return open(now.song, now.start, inQueue ? pos : null);
+    const stop = now.paused ?? null;
+    if (wanted && (stop ?? Date.now()) - now.start < left * 1000) return open(now.song, now.start, inQueue ? pos : null, stop);
   }
   const ids = list && !sameList ? list.split(',').filter(x => /^\d+$/.test(x)) : [];
   if (!ids.length) {
