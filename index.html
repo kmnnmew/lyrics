@@ -1,0 +1,170 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="disabled-adaptations" content="watch">
+<title>워치 가사</title>
+<style>
+*{box-sizing:border-box;margin:0;-webkit-tap-highlight-color:transparent}
+[hidden]{display:none!important}
+html,body{height:100%;background:#000;color:#fff;font-family:-apple-system,"Apple SD Gothic Neo",sans-serif}
+body{max-width:480px;margin:0 auto;padding:4px 6px}
+button,input{font:inherit;color:inherit;border:0;border-radius:12px;background:#26262a}
+input{width:100%;height:42px;padding:0 12px;font-size:16px}
+button{min-height:42px;touch-action:manipulation}
+.go{width:100%;margin-top:6px;background:#ffd84d;color:#000;font-weight:700}
+#msg{padding:8px 2px;font-size:14px;color:#b4b4bc}
+.item{display:block;width:100%;text-align:left;padding:8px 12px;margin-bottom:6px;overflow-wrap:anywhere}
+.item b{display:block;font-size:15px}
+.item span{font-size:13px;color:#b4b4bc}
+#play{display:flex;flex-direction:column;height:calc(100vh - 8px);height:calc(100dvh - 8px);min-height:170px}
+#lines{flex:1;min-height:0;overflow:hidden;display:flex;flex-direction:column;justify-content:center;gap:6px;text-align:center;overflow-wrap:anywhere;word-break:keep-all}
+#prev,#next{font-size:14px;line-height:1.25;color:#8e8e98;max-height:2.5em;overflow:hidden;flex-shrink:0}
+#cur{font-size:21px;line-height:1.25;font-weight:700;color:#ffd84d;max-height:5em;overflow:hidden;flex-shrink:0}
+#ctl{display:grid;grid-template-columns:repeat(4,1fr);gap:4px;padding-top:4px}
+#ctl button{font-size:14px;padding:0}
+#mail{display:none;text-align:center;color:#ffd84d;padding:12px;font-size:15px}
+@media(min-width:300px){#cur{font-size:32px}#prev,#next{font-size:19px}#mail{display:block}}
+</style>
+</head>
+<body>
+<main id="find">
+  <form id="form">
+    <input id="q" type="search" placeholder="곡명 가수" aria-label="곡명과 가수" autocomplete="off">
+    <button class="go">검색</button>
+  </form>
+  <p id="msg" role="status"></p>
+  <div id="list"></div>
+</main>
+<main id="play" hidden>
+  <div id="lines"><div id="prev"></div><div id="cur"></div><div id="next"></div></div>
+  <div id="ctl">
+    <button id="back" aria-label="목록으로">목록</button>
+    <button id="slow" aria-label="가사를 0.5초 늦게">−0.5</button>
+    <button id="fast" aria-label="가사를 0.5초 빠르게">+0.5</button>
+    <button id="reset" aria-label="처음부터 다시">처음</button>
+  </div>
+  <a id="mail">워치에서 열 링크 메일로 보내기</a>
+</main>
+<script>
+const $ = id => document.getElementById(id);
+const API = 'https://lrclib.net/api/';
+const load = (k, d) => { try { return JSON.parse(localStorage.getItem(k)) ?? d; } catch { return d; } };
+const save = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch {} };
+let song = null, lines = [], start = null, shown = '', request = 0;
+
+function parse(lrc) {
+  const out = [];
+  for (const row of lrc.split(/\r?\n/)) {
+    const tags = [...row.matchAll(/\[(\d+):(\d+(?:\.\d+)?)\]/g)];
+    const text = row.replace(/\[[^\]]*\]/g, '').trim();
+    for (const t of tags) out.push({ t: +t[1] * 60 + +t[2], text: text || '♪' });
+  }
+  return out.sort((a, b) => a.t - b.t);
+}
+function showList(songs) {
+  $('list').replaceChildren(...songs.map(s => {
+    const b = document.createElement('button'), n = document.createElement('b'), a = document.createElement('span');
+    b.className = 'item';
+    n.textContent = s.trackName;
+    const d = Math.round(s.duration || 0);
+    a.textContent = s.artistName + (d ? ` · ${Math.floor(d / 60)}:${String(d % 60).padStart(2, '0')}` : '');
+    b.append(n, a);
+    b.onclick = () => open(s);
+    return b;
+  }));
+}
+function home() {
+  request++; song = null; start = null;
+  save('now', null);
+  history.replaceState(null, '', location.pathname);
+  $('play').hidden = true; $('find').hidden = false;
+  const recent = load('recent', []);
+  $('msg').textContent = recent.length ? '최근 곡' : '곡명과 가수를 검색하세요.';
+  showList(recent);
+}
+function open(s, at = null) {
+  request++;
+  song = s; lines = parse(s.syncedLyrics); start = at; shown = '';
+  const keep = { id: s.id, trackName: s.trackName, artistName: s.artistName, duration: s.duration, syncedLyrics: s.syncedLyrics };
+  save('recent', [keep, ...load('recent', []).filter(x => x.id !== s.id)].slice(0, 15));
+  save('now', { song: keep, start });
+  history.replaceState(null, '', '?id=' + s.id);
+  $('mail').href = 'mailto:?subject=' + encodeURIComponent('워치 가사: ' + s.trackName) + '&body=' + encodeURIComponent(location.href);
+  $('find').hidden = true; $('play').hidden = false;
+  draw();
+}
+function setStart(v) { start = v; shown = ''; save('now', { song, start }); draw(); }
+const firstSung = () => Math.max(0, lines.findIndex(l => l.text !== '♪'));
+function index() {
+  const t = (Date.now() - start) / 1000;
+  let i = -1;
+  while (i + 1 < lines.length && lines[i + 1].t <= t) i++;
+  return i;
+}
+function draw() {
+  if (!song) return;
+  const i = start === null ? 'wait' : index();
+  if (i === shown) return;
+  shown = i;
+  if (i === 'wait') {
+    $('prev').textContent = '이 소절에 화면 탭';
+    $('cur').textContent = lines[firstSung()].text;
+    $('next').textContent = song.trackName;
+  } else {
+    $('prev').textContent = lines[i - 1]?.text || '';
+    $('cur').textContent = lines[i]?.text || '♪';
+    $('next').textContent = lines[i + 1]?.text || '';
+  }
+}
+$('lines').onclick = e => {
+  if (!song) return;
+  let i;
+  if (start === null) i = firstSung();
+  else i = index() + (e.target.id === 'next' ? 1 : e.target.id === 'prev' ? -1 : 0);
+  if (lines[i]) setStart(Date.now() - lines[i].t * 1000);
+};
+$('back').onclick = home;
+$('reset').onclick = () => setStart(null);
+$('slow').onclick = () => start !== null && setStart(start + 500);
+$('fast').onclick = () => start !== null && setStart(start - 500);
+$('form').onsubmit = async e => {
+  e.preventDefault();
+  const q = $('q').value.trim();
+  if (!q) return;
+  const mine = ++request;
+  $('q').blur(); $('list').replaceChildren(); $('msg').textContent = '검색 중…';
+  try {
+    const r = await fetch(API + 'search?q=' + encodeURIComponent(q));
+    if (!r.ok) throw 0;
+    const found = (await r.json()).filter(s => s.syncedLyrics && parse(s.syncedLyrics).length);
+    if (mine !== request) return;
+    $('msg').textContent = found.length ? '' : '싱크 가사가 없어요. 영어 제목으로도 검색해 보세요.';
+    showList(found.slice(0, 20));
+  } catch { if (mine === request) $('msg').textContent = '연결하지 못했어요. 다시 시도해 주세요.'; }
+};
+async function boot() {
+  const id = new URLSearchParams(location.search).get('id'), now = load('now', null);
+  // 닫혔다 다시 열려도 곡이 끝나기 전이면 현재 위치부터 이어감
+  const live = now?.song && now.start !== null && Date.now() - now.start < ((now.song.duration || 600) + 10) * 1000;
+  if (live && (!id || String(now.song.id) === id)) return open(now.song, now.start);
+  home();
+  if (!/^\d+$/.test(id || '')) return;
+  const mine = ++request;
+  $('msg').textContent = '가사 불러오는 중…';
+  try {
+    const r = await fetch(API + 'get/' + id);
+    if (!r.ok) throw 0;
+    const s = await r.json();
+    if (mine !== request) return;
+    if (!s.syncedLyrics || !parse(s.syncedLyrics).length) throw 0;
+    open(s);
+  } catch { if (mine === request) $('msg').textContent = '가사를 불러오지 못했어요.'; }
+}
+setInterval(draw, 100);
+document.addEventListener('visibilitychange', draw);
+boot();
+</script>
+</body>
+</html>
